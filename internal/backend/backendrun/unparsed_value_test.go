@@ -223,6 +223,172 @@ func TestUnparsedValue(t *testing.T) {
 	})
 }
 
+func TestParseConstVariableValues(t *testing.T) {
+	decls := map[string]*configs.Variable{
+		"const_required": {
+			Name:  "const_required",
+			Const: true,
+			Type:  cty.String,
+			DeclRange: hcl.Range{
+				Filename: "fake.tf",
+				Start:    hcl.Pos{Line: 1, Column: 1},
+				End:      hcl.Pos{Line: 1, Column: 1},
+			},
+		},
+		"regular_required": {
+			Name: "regular_required",
+			Type: cty.String,
+			DeclRange: hcl.Range{
+				Filename: "fake.tf",
+				Start:    hcl.Pos{Line: 2, Column: 1},
+				End:      hcl.Pos{Line: 2, Column: 1},
+			},
+		},
+		"optional_with_default": {
+			Name:    "optional_with_default",
+			Type:    cty.String,
+			Default: cty.StringVal("default"),
+			DeclRange: hcl.Range{
+				Filename: "fake.tf",
+				Start:    hcl.Pos{Line: 3, Column: 1},
+				End:      hcl.Pos{Line: 3, Column: 1},
+			},
+		},
+	}
+
+	t.Run("errors only on missing const required", func(t *testing.T) {
+		// Provide no variables at all
+		_, diags := ParseConstVariableValues(nil, decls)
+
+		// Should only error on the const required variable
+		var errorCount int
+		for _, diag := range diags {
+			if diag.Severity() == tfdiags.Error {
+				errorCount++
+			}
+		}
+		if errorCount != 1 {
+			t.Fatalf("expected 1 error (for const required var), got %d", errorCount)
+		}
+
+		// The error should mention "const_required"
+		found := false
+		for _, diag := range diags {
+			if diag.Severity() == tfdiags.Error {
+				if strings.Contains(diag.Description().Detail, "const_required") {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Error("expected error about const_required variable")
+		}
+	})
+
+	t.Run("no errors when const required is provided", func(t *testing.T) {
+		vv := map[string]arguments.UnparsedVariableValue{
+			"const_required": testUnparsedVariableValue("value"),
+		}
+		_, diags := ParseConstVariableValues(vv, decls)
+
+		for _, diag := range diags {
+			if diag.Severity() == tfdiags.Error {
+				t.Fatalf("unexpected error: %s", diag.Description().Summary)
+			}
+		}
+	})
+
+	t.Run("ParseVariableValues errors on all missing required", func(t *testing.T) {
+		// Provide no variables at all
+		_, diags := ParseVariableValues(nil, decls)
+
+		// Should error on both required variables
+		var errorCount int
+		for _, diag := range diags {
+			if diag.Severity() == tfdiags.Error {
+				errorCount++
+			}
+		}
+		if errorCount != 2 {
+			t.Fatalf("expected 2 errors (for both required vars), got %d", errorCount)
+		}
+	})
+}
+
+func TestHasUnsatisfiedConstVariables(t *testing.T) {
+	testCases := map[string]struct {
+		vv    map[string]arguments.UnparsedVariableValue
+		decls map[string]*configs.Variable
+		want  bool
+	}{
+		"no variables": {
+			vv:    nil,
+			decls: map[string]*configs.Variable{},
+			want:  false,
+		},
+		"no const variables": {
+			vv: nil,
+			decls: map[string]*configs.Variable{
+				"regular": {
+					Name: "regular",
+				},
+			},
+			want: false,
+		},
+		"const with default": {
+			vv: nil,
+			decls: map[string]*configs.Variable{
+				"has_default": {
+					Name:    "has_default",
+					Const:   true,
+					Default: cty.StringVal("default"),
+				},
+			},
+			want: false,
+		},
+		"const required and missing": {
+			vv: nil,
+			decls: map[string]*configs.Variable{
+				"required_const": {
+					Name:  "required_const",
+					Const: true,
+				},
+			},
+			want: true,
+		},
+		"const required but provided": {
+			vv: map[string]arguments.UnparsedVariableValue{
+				"required_const": testUnparsedVariableValue("value"),
+			},
+			decls: map[string]*configs.Variable{
+				"required_const": {
+					Name:  "required_const",
+					Const: true,
+				},
+			},
+			want: false,
+		},
+		"non-const required and missing": {
+			vv: nil,
+			decls: map[string]*configs.Variable{
+				"regular_required": {
+					Name: "regular_required",
+				},
+			},
+			want: false,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			got := HasUnsatisfiedConstVariables(tc.vv, tc.decls)
+			if got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 type testUnparsedVariableValue string
 
 func (v testUnparsedVariableValue) ParseVariableValue(mode configs.VariableParsingMode) (*terraform.InputValue, tfdiags.Diagnostics) {
